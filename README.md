@@ -16,6 +16,7 @@ What it does:
 3. Installs and selects the `stable-x86_64-pc-windows-gnu` Rust toolchain.
 4. Authenticates GitHub CLI (`gh auth login`), clones `seanlh/dotfiles` to `~/code/dotfiles` with `core.autocrlf=false`, and seeds `github.com` into `~/.ssh/known_hosts`.
 5. Runs `dotfiles plan`, asks to proceed, and runs `dotfiles apply`.
+6. Optionally installs and enables Windows OpenSSH Server (`sshd`), opens TCP port 22, configures `C:\ProgramData\ssh\administrators_authorized_keys` from `~/.ssh/personal_github.pub` with strict ACLs, and sets PowerShell as the SSH default shell (for `ssh pc` / `herdr machine add pc`).
 
 ## macOS
 

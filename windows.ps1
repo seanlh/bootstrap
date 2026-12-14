@@ -169,7 +169,68 @@ if ($go -eq '' -or $go -match '^[Yy]') {
     Write-Host "`ndotfiles apply finished with exit code $applyCode" -ForegroundColor $(if ($applyCode -eq 0) { 'Green' } else { 'Yellow' })
 }
 
+# 10. Optional: install & configure Windows OpenSSH Server (for `ssh pc` / `herdr machine add pc`)
+Write-Step "Configuring Windows OpenSSH Server (sshd)"
+$pubKeyPath = Join-Path $env:USERPROFILE '.ssh\personal_github.pub'
+$sshdSvc = Get-Service sshd -ErrorAction SilentlyContinue
+$sshReady = ($sshdSvc -and $sshdSvc.Status -eq 'Running' -and (Test-Path 'C:\ProgramData\ssh\administrators_authorized_keys'))
+if ($sshReady) {
+    Write-Host "  ok: OpenSSH Server (sshd) is already running and authorized keys exist" -ForegroundColor DarkGray
+} else {
+    $ansSsh = Read-Host "Install & enable OpenSSH Server (for remote SSH / Herdr) via a one-time UAC prompt? [Y/n]"
+    if ($ansSsh -eq '' -or $ansSsh -match '^[Yy]') {
+        $tmpScript = Join-Path $env:TEMP "bootstrap-openssh-$PID.ps1"
+        $elevatedBody = @"
+`$ErrorActionPreference = 'Stop'
+`$cap = Get-WindowsCapability -Online | Where-Object Name -like 'OpenSSH.Server*' | Select-Object -First 1
+if (`$cap -and `$cap.State -ne 'Installed') {
+    Add-WindowsCapability -Online -Name `$cap.Name | Out-Null
+}
+Set-Service -Name sshd -StartupType Automatic
+Start-Service -Name sshd
+`$rule = Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue
+if (-not `$rule) {
+    New-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -DisplayName 'OpenSSH Server (sshd)' -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 | Out-Null
+} else {
+    Enable-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' | Out-Null
+}
+if (Test-Path -LiteralPath '$pubKeyPath') {
+    `$sshData = 'C:\ProgramData\ssh'
+    New-Item -ItemType Directory -Force -Path `$sshData | Out-Null
+    `$authFile = Join-Path `$sshData 'administrators_authorized_keys'
+    `$pubKey = (Get-Content -Raw -LiteralPath '$pubKeyPath').Trim()
+    `$existing = if (Test-Path -LiteralPath `$authFile) { Get-Content -Raw -LiteralPath `$authFile } else { '' }
+    if (`$existing -notmatch [regex]::Escape(`$pubKey)) {
+        Add-Content -Path `$authFile -Value `$pubKey -Encoding ascii
+    }
+    & icacls.exe `$authFile /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F' | Out-Null
+}
+`$shell = if (Test-Path 'C:\Program Files\PowerShell\7\pwsh.exe') {
+    'C:\Program Files\PowerShell\7\pwsh.exe'
+} else {
+    'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
+}
+New-Item -Path 'HKLM:\SOFTWARE\OpenSSH' -Force | Out-Null
+New-ItemProperty -Path 'HKLM:\SOFTWARE\OpenSSH' -Name DefaultShell -Value `$shell -PropertyType String -Force | Out-Null
+Restart-Service -Name sshd
+"@
+        try {
+            [IO.File]::WriteAllText($tmpScript, $elevatedBody, [Text.UTF8Encoding]::new($false))
+            Start-Process powershell -Verb RunAs -Wait -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $tmpScript)
+            $sshdNow = Get-Service sshd -ErrorAction SilentlyContinue
+            if ($sshdNow -and $sshdNow.Status -eq 'Running') {
+                Write-Host "  ok: OpenSSH Server (sshd) is installed and running" -ForegroundColor Green
+            } else {
+                Write-Host "  warn: OpenSSH Server did not start cleanly; check 'Get-Service sshd'" -ForegroundColor Yellow
+            }
+        } finally {
+            Remove-Item -LiteralPath $tmpScript -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 Write-Step "Final manual steps"
 Write-Host "  1. Open 1Password, sign in, and enable: Settings -> Developer -> Use the SSH agent"
 Write-Host "  2. Close and reopen Windows Terminal so it picks up JetBrainsMono NF and PowerShell 7"
 Write-Host "  3. Verify live checks: pwsh -NoProfile -File ~/code/dotfiles/bin/dotfiles.ps1 check --live"
+Write-Host "  4. From your Mac (same network): herdr machine add pc --label pc"
